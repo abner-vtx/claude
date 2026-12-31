@@ -24374,11 +24374,12 @@
               var rec = data.rec;
               var desc = "Vendor: " + (rec.VendorName || "").trim() + ". PO: " + (data.po || "N/A").trim() +
                 "\n" + (plainText(rec.DeviationNotes) || "");
-              PROCUREMENT = { receptionId: receptionId, sourceRef: sourceRef, files: data.files };
               clearForm("m-ncw");
+              PROCUREMENT = { receptionId: receptionId, sourceRef: sourceRef, files: data.files };
               var values = {
                 NCCategory: ["Supplier related"],
                 Description: desc,
+                OccurredDate: rec.ReceptionDate,
                 ImpactAssessment: plainText(rec.ImpactAssessment),
               };
               byId("m-ncw").querySelectorAll(".form-step").forEach(function (node) {
