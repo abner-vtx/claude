@@ -8142,6 +8142,7 @@
               var s = block._fb;
               if (!s || !s.queue) return;
               s.queued.forEach(function (f) {
+                if (f._procurementPath) return; /* handled by fbCopyFromProcurement */
                 jobs.push({ field: s.field, file: f });
               });
             });
@@ -8993,6 +8994,11 @@
           Object.keys(CREATE_DOUBT).forEach(function (k) {
             if (CREATE_DOUBT[k].modal === modalId) delete CREATE_DOUBT[k];
           });
+          if (modalId === "m-ncw") {
+            PROCUREMENT = null;
+            var pn = byId(modalId).querySelector(".procurement-note");
+            if (pn) pn.remove();
+          }
         }
         function clearFields(modal) {
           /* Fields fixed once saved: editable again for a new record */
@@ -10361,6 +10367,9 @@
               ]);
               linkExtras(body);
               rcAssign(body, "m-ncw");
+              /* Procurement source reference */
+              var proc = PROCUREMENT;
+              if (proc) body.SourceRef = proc.sourceRef;
               uiRow._item = body;
               function finish(ok, msg) {
                 hideLoading();
@@ -10368,6 +10377,7 @@
                   btn.disabled = false;
                   btn.textContent = "Save NCW";
                 }
+                PROCUREMENT = null;
                 appendLocal("ncw", uiRow);
                 renderOps();
                 renderDashboard();
@@ -10387,8 +10397,27 @@
                 .then(function (d) {
                   if (d && d.Id) uiRow._spID = d.Id;
                   DATA_SOURCE.ncw = "sp";
-                  return fbUploadQueued("m-ncw", recordId).then(function (note) {
-                    finish(true, "NCW " + recordId + " saved to SharePoint." + note);
+                  /* Copy procurement files, then upload user-queued files */
+                  var procCopy = Promise.resolve("");
+                  if (proc && proc.files.length) {
+                    var pOk = 0; var pFail = [];
+                    procCopy = proc.files.reduce(function (chain, pf) {
+                      return chain.then(function () {
+                        return fbCopyFromProcurement(recordId, "EvidenceAttached", pf.path, pf.name)
+                          .then(function () { pOk++; })
+                          .catch(function (e) { pFail.push(pf.name + " (" + (e.message || e) + ")"); });
+                      });
+                    }, Promise.resolve()).then(function () {
+                      var txt = "";
+                      if (pOk) txt += " " + pOk + " procurement file" + (pOk === 1 ? "" : "s") + " copied.";
+                      if (pFail.length) txt += " Not copied: " + pFail.join(", ") + ".";
+                      return txt;
+                    });
+                  }
+                  return procCopy.then(function (procNote) {
+                    return fbUploadQueued("m-ncw", recordId).then(function (note) {
+                      finish(true, "NCW " + recordId + " saved to SharePoint." + procNote + note);
+                    });
                   });
                 })
                 .catch(function (err) {
@@ -24262,9 +24291,18 @@
         }
         /* ----- Link to a record: ?record=NCW26004 opens it ----- */
         var LINK_DONE = false;
+        /* Procurement integration: set while the NCW form is open from ?new=ncw&reception=ID */
+        var PROCUREMENT = null; /* { receptionId, sourceRef, files: [{ name, size, path }] } */
         function openFromLink() {
           if (LINK_DONE || !SP_READY) return;
           LINK_DONE = true;
+          /* ?new=ncw&reception=ID from Procurement */
+          var pNew = /[?&]new=ncw(?:&|$)/i.test(location.search);
+          var pRec = /[?&]reception=(\d+)/.exec(location.search);
+          if (pNew && pRec) {
+            openFromProcurement(+pRec[1]);
+            return;
+          }
           var m = /[?&]record=([^&#]+)/.exec(location.search);
           if (!m) return;
           var id = decodeURIComponent(m[1]).trim().toLowerCase();
@@ -24285,6 +24323,129 @@
             return;
           }
           showAlert("info", "Record " + decodeURIComponent(m[1]) + " was not found, or you can't see it.");
+        }
+        /* ----- Procurement integration: ?new=ncw&reception=ID ----- */
+        function openFromProcurement(receptionId) {
+          var sourceRef = "PMS-REC-" + receptionId;
+          /* Check if an NCW already exists for this reception */
+          var existing = SP.items("ncw").filter(function (r) {
+            return (r._item || {}).SourceRef === sourceRef &&
+              normStatus(rowStatus("ncw", r)) !== "cancelled";
+          });
+          if (existing.length) {
+            var idx = SP.items("ncw").indexOf(existing[0]);
+            if (idx !== -1) { openRecord("ncw", idx); return; }
+          }
+          showLoading("Loading reception data...");
+          var recList = "LS_QP0506r02_ReceptionMonitoring";
+          spGet("/_api/web/lists/getbytitle('" + recList + "')/items(" + receptionId +
+            ")?$select=VendorName,DeviationNotes,ReceptionDate,ImpactAssessment,TransactionRefId")
+            .then(function (rec) {
+              /* Get the PO number from the procurement transaction */
+              var txId = rec.TransactionRefId;
+              var poPromise = txId
+                ? spGet("/_api/web/lists/getbytitle('LS_QP0505r02_ProcurementTransactions')/items(" +
+                    txId + ")?$select=PONumber")
+                    .then(function (tx) { return tx.PONumber || ""; })
+                    .catch(function () { return ""; })
+                : Promise.resolve("");
+              /* Get evidence files from Procurement_Files/Reception-{ID} */
+              var filesPromise = spGet(
+                "/_api/web/lists/getbytitle('Procurement_Files')?$select=RootFolder/ServerRelativeUrl&$expand=RootFolder"
+              ).then(function (lib) {
+                var folder = lib.RootFolder.ServerRelativeUrl + "/Reception-" + receptionId;
+                return spGet(fbFolderApi(folder, "", "$select=Exists")).then(function (j) {
+                  if (!j || !j.Exists) return [];
+                  return spGet(fbFolderApi(folder, "/Files",
+                    "$select=Name,Length,ServerRelativeUrl"
+                  )).then(function (k) {
+                    return (k.value || []).map(function (f) {
+                      return { name: f.Name, size: +f.Length || 0, path: f.ServerRelativeUrl };
+                    });
+                  });
+                });
+              }).catch(function () { return []; });
+              return Promise.all([poPromise, filesPromise]).then(function (results) {
+                return { rec: rec, po: results[0], files: results[1] };
+              });
+            })
+            .then(function (data) {
+              hideLoading();
+              var rec = data.rec;
+              var desc = "Vendor: " + (rec.VendorName || "").trim() + ". PO: " + (data.po || "N/A").trim() +
+                "\n" + (plainText(rec.DeviationNotes) || "");
+              PROCUREMENT = { receptionId: receptionId, sourceRef: sourceRef, files: data.files };
+              clearForm("m-ncw");
+              var values = {
+                NCCategory: ["Supplier related"],
+                Description: desc,
+                ImpactAssessment: plainText(rec.ImpactAssessment),
+              };
+              byId("m-ncw").querySelectorAll(".form-step").forEach(function (node) {
+                fillStep(node, values);
+              });
+              openModal("m-ncw");
+              /* Show procurement info box */
+              byId("m-ncw").querySelector(".modal-body").insertAdjacentHTML("afterbegin",
+                '<div class="info-box blue procurement-note"><strong>Linked to Procurement Reception ' +
+                esc(String(receptionId)) + '</strong>' +
+                'This NCW is being created from a non-conforming reception. ' +
+                'The source reference <code>' + esc(sourceRef) + '</code> will be saved with the record.' +
+                (data.files.length ? ' ' + data.files.length + ' file' +
+                  (data.files.length === 1 ? '' : 's') + ' from the reception will be copied as evidence.' : '') +
+                '</div>');
+              /* Queue procurement files into the evidence files block */
+              if (data.files.length) {
+                var block = byId("m-ncw").querySelector('[data-files="EvidenceAttached"]');
+                if (block && block._fb) {
+                  data.files.forEach(function (pf) {
+                    var placeholder = new Blob([], { type: "application/octet-stream" });
+                    placeholder.name = pf.name;
+                    placeholder.size = pf.size;
+                    placeholder._procurementPath = pf.path;
+                    block._fb.queued.push(placeholder);
+                  });
+                  fbPaint(block);
+                }
+              }
+              winTop("m-ncw");
+            })
+            .catch(function (err) {
+              hideLoading();
+              showAlert("error", "Could not load the reception record: " + (err.message || err));
+            });
+        }
+        /* Copy a file from one SP path to the NCW's evidence folder */
+        function fbCopyFromProcurement(recId, field, srcPath, fileName) {
+          return fbRoot().then(function (root) {
+            var folder = root + "/" + recId;
+            return spPost("/_api/web/folders/add(@p)?@p=" + fbAlias(folder))
+              .catch(function () { /* exists */ })
+              .then(function () {
+                return fetch(SP_URL + fbFileApi(srcPath, "/$value"), { credentials: "include" })
+                  .then(function (res) {
+                    if (!res.ok) throw new Error("HTTP " + res.status);
+                    return res.blob();
+                  });
+              })
+              .then(function (blob) {
+                return spPost(
+                  fbFolderApi(folder, "/Files/AddUsingPath(DecodedUrl=@n,Overwrite=false)",
+                    "@n=" + fbAlias(fileName)),
+                  blob
+                );
+              })
+              .then(function () {
+                return spGet(fbFileApi(folder + "/" + fileName, "/ListItemAllFields", "$select=Id"));
+              })
+              .then(function (it) {
+                return spPost(
+                  "/_api/web/lists/getbytitle('" + FILES_LIB + "')/items(" + it.Id + ")",
+                  { EvidenceField: field },
+                  { "X-HTTP-Method": "MERGE", "IF-MATCH": "*" }
+                );
+              });
+          });
         }
         function myAudit(checklist) {
           var id = (checklist._item || {}).AuditRefId;
