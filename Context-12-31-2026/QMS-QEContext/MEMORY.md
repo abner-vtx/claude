@@ -1,0 +1,6 @@
+- [User does testing](user-does-testing.md) — no test servers or browser checks; review code, give test steps
+- [Lab questions sent and answered](lab-questions-sent.md) — QP-12/13/16 answered 2026-11-09, the rest 2026-12-09 (open-questions .docx); check before drafting lab questions
+- [Client email decisions](client-email-decisions.md) — roles, processes, templates, placeholders, notified-another-way; settled 2026-12-07
+- [No doc entries for layout tweaks](no-doc-entries-for-layout.md) — skip Change entries for pure style/layout moves
+- [Controls not configurable](controls-not-configurable.md) — integrity switches tied to the site in code, never a SharePoint setting
+- [ISO text approved](iso-text-approved.md) — standard's text as-is in the checklist, decided 2026-12-23; keep it out of the repo
