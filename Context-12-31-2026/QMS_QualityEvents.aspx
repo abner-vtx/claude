@@ -24399,11 +24399,7 @@
                 var block = byId("m-ncw").querySelector('[data-files="EvidenceAttached"]');
                 if (block && block._fb) {
                   data.files.forEach(function (pf) {
-                    var placeholder = new Blob([], { type: "application/octet-stream" });
-                    placeholder.name = pf.name;
-                    placeholder.size = pf.size;
-                    placeholder._procurementPath = pf.path;
-                    block._fb.queued.push(placeholder);
+                    block._fb.queued.push({ name: pf.name, size: pf.size, _procurementPath: pf.path });
                   });
                   fbPaint(block);
                 }
